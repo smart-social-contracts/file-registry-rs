@@ -1,0 +1,27 @@
+name: Verify release signature
+
+# Runs when a signed draft is published (sign-release.sh publishes it). The
+# checksum file must carry a valid signature by the release key, and every
+# asset must match it.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    permissions:
+      contents: write
+    uses: smart-social-contracts/.github/.github/workflows/verify-release.yml@770dd2d252a20fd8f17dbab3c8dc21ae57678ea9 # main 2026-10-07
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+      fingerprint: 6B7B038DEB77849F1F615E67CA38831314D6AA09
+      revert_on_failure: ${{ github.event_name == 'release' }}
