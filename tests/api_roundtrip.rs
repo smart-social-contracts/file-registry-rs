@@ -24,6 +24,13 @@ fn user(name: &str) -> CallerCtx {
     }
 }
 
+fn open_registry() -> Registry {
+    Registry {
+        closed_namespaces: false,
+        ..Registry::default()
+    }
+}
+
 fn b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
@@ -55,7 +62,7 @@ fn publish(reg: &mut Registry, store: &mut MemStore, ctx: &CallerCtx, ns: &str) 
 
 #[test]
 fn store_and_read_roundtrip() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
 
@@ -116,7 +123,7 @@ fn store_and_read_roundtrip() {
 
 #[test]
 fn acl_auto_grant_and_enforcement() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
 
     // First non-controller caller is auto-granted.
@@ -192,7 +199,7 @@ fn acl_auto_grant_and_enforcement() {
 
 #[test]
 fn codex_gate_blocks_uncurated() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
 
     // Manifest claiming kind: codex from an uncurated user is rejected.
@@ -247,7 +254,7 @@ fn codex_gate_blocks_uncurated() {
 
 #[test]
 fn empty_wasm_rejected() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
 
@@ -268,7 +275,7 @@ fn empty_wasm_rejected() {
 
 #[test]
 fn chunked_upload_and_range_reads() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
     let ns = "wasm";
@@ -343,7 +350,7 @@ fn chunked_upload_and_range_reads() {
 
 #[test]
 fn chunked_upload_sha_mismatch_keeps_pending() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
     let args = json!({"namespace": "wasm", "path": "f.bin", "chunk_index": 0,
@@ -373,7 +380,7 @@ fn chunked_upload_sha_mismatch_keeps_pending() {
 
 #[test]
 fn missing_chunk_reported() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
     v(&u_store_file_chunk(
@@ -401,7 +408,7 @@ fn missing_chunk_reported() {
 
 #[test]
 fn catalogs_and_version_resolution() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
 
@@ -554,7 +561,7 @@ fn catalogs_and_version_resolution() {
 
 #[test]
 fn http_index_assets_stay_fresh() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
 
@@ -602,7 +609,7 @@ fn http_index_assets_stay_fresh() {
 
 #[test]
 fn delete_file_and_namespace_auth() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
     store_small(&mut reg, &mut store, &ctx, "ext/gov/1.0.0", "a.py", b"x");
@@ -635,7 +642,7 @@ fn delete_file_and_namespace_auth() {
 
 #[test]
 fn purge_old_versions_lifecycle() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     let ctx = user("alice");
 
@@ -803,7 +810,7 @@ fn admin_restore_bulk() {
 
 #[test]
 fn update_namespace_description() {
-    let mut reg = Registry::default();
+    let mut reg = open_registry();
     let mut store = MemStore::default();
     store_small(&mut reg, &mut store, &user("alice"), "wasm", "a.bin", b"x");
 
@@ -838,9 +845,9 @@ fn closed_registry_only_lets_granted_publishers_write() {
         ))
     };
 
-    // Open by default, and only a controller changes that.
-    assert_eq!(v(&q_get_stats(&reg))["open_namespaces"], true);
-    let refused = policy(&mut reg, &user("mallory"), false);
+    // Closed by default, and only a controller changes that.
+    assert_eq!(v(&q_get_stats(&reg))["open_namespaces"], false);
+    let refused = policy(&mut reg, &user("mallory"), true);
     assert!(refused["error"].as_str().unwrap().contains("controller"));
     assert_eq!(policy(&mut reg, &controller(), false)["ok"], true);
     assert_eq!(v(&q_get_stats(&reg))["open_namespaces"], false);
@@ -906,7 +913,7 @@ fn closed_registry_only_lets_granted_publishers_write() {
     let res = store_small(&mut reg, &mut store, &controller(), "wasm", "x.txt", b"hi");
     assert_eq!(res["ok"], true);
 
-    // Reopening restores the first-writer auto-grant.
+    // Opening it grants a new namespace to its first writer.
     policy(&mut reg, &controller(), true);
     let res = store_small(
         &mut reg,
@@ -940,4 +947,191 @@ fn state_saved_before_the_policy_existed_reads_as_open() {
     let reg: Registry = serde_cbor::from_slice(&bytes).unwrap();
     assert!(!reg.closed_namespaces);
     assert_eq!(reg.acl["ext/a"], vec!["alice".to_string()]);
+}
+
+/// The error of each way to write or delete a file at `ns`/`path`.
+fn write_errors(reg: &mut Registry, ctx: &CallerCtx, ns: &str, path: &str) -> Vec<String> {
+    let mut store = MemStore::default();
+    let file = json!({"namespace": ns, "path": path, "content_b64": b64(b"x"), "chunk_index": 0,
+                      "total_chunks": 1, "data_b64": b64(b"x")})
+    .to_string();
+    let replies = [
+        u_store_file(reg, &mut store, ctx, &file),
+        u_store_file_chunk(reg, ctx, &file),
+        u_finalize_chunked_file(reg, &mut store, ctx, &file),
+        u_finalize_chunked_file_step(reg, &mut store, ctx, &file),
+        u_delete_file(reg, &mut store, ctx, &file),
+    ];
+    assert!(store.blobs.is_empty(), "{ns}/{path}");
+    replies
+        .iter()
+        .map(|reply| v(reply)["error"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_file_goes_only_to_a_place_of_its_own_namespace() {
+    let mut reg = open_registry();
+    let mut store = MemStore::default();
+    let ctrl = controller();
+    store_small(
+        &mut reg,
+        &mut store,
+        &ctrl,
+        "ext/voting/1.0.0",
+        "a.py",
+        b"x",
+    );
+    for (ns, path, why) in [
+        ("", "a", "empty"),
+        ("ok", "", "empty"),
+        ("a//b", "c", "empty"),
+        ("/a", "b", "empty"),
+        ("a/", "b", "empty"),
+        ("ok", "b//c", "empty"),
+        ("ok", "b/", "empty"),
+        ("..", "a", "'..'"),
+        ("ok", "../ext/voting/1.0.0/a.py", "'..'"),
+        ("ok", "./a", "'.'"),
+        ("ok", "<*>", "'<*>'"),
+        ("ok\nb", "a", "control"),
+        ("ok", "a\u{7f}", "control"),
+        ("_codex_curators", "a", "keeps for itself"),
+        ("api", "extensions", "keeps for itself"),
+        ("api/extensions", "a", "keeps for itself"),
+        ("ext", "other/1.0.0/a.py", "keeps for itself"),
+        ("codex", "other/1.0.0/a.py", "keeps for itself"),
+        ("assistant", "other/1.0.0/a.py", "keeps for itself"),
+        ("index.html", "a", "keeps for itself"),
+        ("ext/voting", "1.0.0/a.py", "overlaps"),
+        ("ext/voting", "readme.md", "overlaps"),
+        ("ext/voting/1.0.0/a.py", "b", "overlaps"),
+        ("ext/voting/1.0.0/docs", "a", "overlaps"),
+    ] {
+        for ctx in [&ctrl, &user("alice")] {
+            for error in write_errors(&mut reg, ctx, ns, path) {
+                assert!(error.contains(why), "{ns}/{path}: {error}");
+            }
+        }
+        let restore = json!({"namespace": ns, "files": [{"path": path, "content_b64": ""}]});
+        let res = v(&u_admin_restore_files(
+            &mut reg,
+            &mut store,
+            &ctrl,
+            &restore.to_string(),
+        ));
+        assert!(res["error"].as_str().unwrap().contains(why), "{res}");
+    }
+    assert!(reg.acl.is_empty() && reg.pending.is_empty());
+    assert_eq!(reg.namespaces.len(), 1);
+    assert_eq!(store.read("/ext/voting/1.0.0/a.py").unwrap(), b"x");
+
+    for (ns, path) in [
+        ("ext/voting/1.0.0", "docs/a.b/..c"),
+        ("ext/voting/1.0.0-rc1", "a.py"),
+        ("ext/voting2/1.0.0", "a.py"),
+        ("extra", "api/extensions"),
+        ("apis", "\u{e9}.txt"),
+    ] {
+        let res = store_small(&mut reg, &mut store, &ctrl, ns, path, b"y");
+        assert_eq!(res["ok"], true, "{ns}/{path}: {res}");
+    }
+
+    let slash = json!({"namespace": "wasm", "files": [{"path": "/a", "content_b64": ""}]});
+    let res = v(&u_admin_restore_files(
+        &mut reg,
+        &mut store,
+        &ctrl,
+        &slash.to_string(),
+    ));
+    assert_eq!(res["ok"], true, "{res}");
+
+    let nothing = json!({"namespace": "api/codices", "files": []}).to_string();
+    let res = v(&u_admin_restore_files(
+        &mut reg, &mut store, &ctrl, &nothing,
+    ));
+    assert!(res["error"].is_string());
+}
+
+#[test]
+fn a_file_is_not_written_over_the_listing_of_another_namespace() {
+    let mut reg = open_registry();
+    let mut store = MemStore::default();
+    for ns in ["wasm", "wasm/old"] {
+        reg.ensure_namespace(ns, "alice", 1);
+    }
+    let res = store_small(&mut reg, &mut store, &controller(), "wasm", "old", b"x");
+    assert!(res["error"].as_str().unwrap().contains("overlaps"), "{res}");
+    let res = store_small(&mut reg, &mut store, &controller(), "wasm", "older", b"x");
+    assert_eq!(res["ok"], true);
+}
+
+#[test]
+fn a_listing_is_not_published_over_a_file_or_a_catalog() {
+    let mut reg = Registry::default();
+    let mut store = MemStore::default();
+    store_small(&mut reg, &mut store, &controller(), "wasm", "old", b"x");
+    let catalog = store.read("/api/extensions");
+    for ns in ["wasm/old", "api/extensions"] {
+        reg.ensure_namespace(ns, "alice", 1);
+        reg.acl.insert(ns.to_string(), vec!["alice".to_string()]);
+        for ctx in [&user("alice"), &controller()] {
+            let res = publish(&mut reg, &mut store, ctx, ns);
+            assert!(res["error"].is_string(), "{ns}: {res}");
+        }
+    }
+    assert_eq!(store.read("/wasm/old").unwrap(), b"x");
+    assert_eq!(store.read("/api/extensions"), catalog);
+}
+
+#[test]
+fn the_anonymous_caller_is_no_publisher() {
+    let anonymous = user("2vxsx-fae");
+    let mut reg = open_registry();
+    for error in write_errors(&mut reg, &anonymous, "images", "1.png") {
+        assert!(error.contains("not a publisher"), "{error}");
+    }
+    assert!(reg.acl.is_empty());
+
+    let grant = json!({"namespace": "images", "principal": "2vxsx-fae"}).to_string();
+    let res = v(&u_grant_publish(&mut reg, &controller(), &grant));
+    assert!(res["error"].as_str().unwrap().contains("anonymous"));
+    assert!(reg.acl.is_empty());
+
+    reg.acl
+        .insert("images".to_string(), vec!["2vxsx-fae".to_string()]);
+    for closed in [true, false] {
+        reg.closed_namespaces = closed;
+        for error in write_errors(&mut reg, &anonymous, "images", "1.png") {
+            assert!(error.contains("not a publisher"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn an_open_registry_grants_only_a_free_namespace() {
+    let mut reg = open_registry();
+    let mut store = MemStore::default();
+    let bob = user("bob");
+
+    let res = publish(&mut reg, &mut store, &bob, "_codex_curators");
+    assert!(res["error"].as_str().unwrap().contains("not found"));
+    assert!(reg.acl.is_empty());
+
+    store_small(&mut reg, &mut store, &controller(), "wasm", "a.bin", b"x");
+    let alice = json!({"namespace": "ext/a/1.0.0", "principal": "alice"}).to_string();
+    u_grant_publish(&mut reg, &controller(), &alice);
+    for ns in ["wasm", "ext/a/1.0.0", "ext/a", "ext/a/1.0.0/b"] {
+        let res = store_small(&mut reg, &mut store, &bob, ns, "b.bin", b"y");
+        assert!(res["error"].is_string(), "{ns}: {res}");
+    }
+    let res = publish(&mut reg, &mut store, &bob, "wasm");
+    assert!(res["error"].as_str().unwrap().contains("not a publisher"));
+
+    u_revoke_publish(&mut reg, &controller(), &alice);
+    let res = store_small(&mut reg, &mut store, &bob, "ext/a/1.0.0", "b", b"y");
+    assert!(res["error"].as_str().unwrap().contains("not a publisher"));
+
+    let res = store_small(&mut reg, &mut store, &bob, "ext/a/1.0.1", "b", b"y");
+    assert_eq!(res["ok"], true, "{res}");
 }

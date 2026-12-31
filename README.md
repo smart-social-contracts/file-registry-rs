@@ -2,8 +2,9 @@
 
 Cycle-efficient on-chain file registry for [Realms](https://github.com/smart-social-contracts/realms),
 written in Rust on top of [ic-certified-assets](https://github.com/smart-social-contracts/certified-assets).
-A drop-in replacement for the Python `file_registry` canister: same Candid
-interface, same JSON contracts, a small fraction of the cycle cost.
+It began as a port of the Python [file-registry](https://github.com/smart-social-contracts/file-registry)
+and does not replace it: it lacks that one's approvals, package digests, quotas
+and version history.
 
 ## Why
 
@@ -55,8 +56,8 @@ reads never go stale:
 
 ## Compatibility notes
 
-Interface and JSON shapes match the Python registry with these deliberate
-deviations:
+Interface and JSON shapes are those of the Python registry at the time of the
+port, with these deliberate deviations:
 
 - `finalize_chunked_file_step` completes the whole assembly in its first
   call and returns `done: true` immediately (pollers just observe instant
@@ -71,20 +72,34 @@ deviations:
 
 ## Who may write
 
-Controllers write anywhere. A namespace's publishers (`grant_publish`,
-`revoke_publish`, controller only) write and delete in it. By default the
-first caller to write to a namespace with no publishers becomes its
-publisher, as in the Python registry, so anyone can create a namespace.
+Controllers write in every namespace. A namespace's publishers
+(`grant_publish`, `revoke_publish`, controller only) write and delete in it. A
+new registry is closed: nobody else writes. An upgrade keeps the policy the
+registry had, and `get_stats` reports it as `open_namespaces`.
 
-A registry that serves one application can close that door:
+A controller can let signed-in callers create namespaces:
 
 ```bash
-dfx canister call file_registry set_namespace_policy '("{\"open\": false}")'
+dfx canister call file_registry set_namespace_policy '("{\"open\": true}")'
 ```
 
-Then nobody is auto-granted, and only principals a controller granted can
-write. `get_stats` reports the policy as `open_namespaces`. `{"open": true}`
-restores the default.
+Then the first caller to write to a new namespace becomes its publisher, if no
+other namespace or grant contains it or lies inside it. That includes a new
+version of a package that somebody else publishes.
+`{"open": false}` closes the registry again. The anonymous principal is never a
+publisher.
+
+For everyone, controllers included:
+
+- a namespace or path has no empty, `.`, `..` or `<*>` part and no control
+  character;
+- a namespace does not start with `_` or `api/`, and is not `api`, `assistant`,
+  `codex`, `ext` or `index.html`;
+- no namespace contains another one, so every file belongs to exactly one.
+
+A file stored before these checks stays readable; a controller removes it with
+`delete_namespace`. Of two namespaces that already overlap, delete one, then
+store the other's files again.
 
 ## Build
 
@@ -99,12 +114,7 @@ cargo test                # unit + API round-trip tests
 
 ```bash
 dfx deploy file_registry            # local
-# Replacing an existing (Python) registry in place, keeping the canister id:
-dfx canister install file_registry --mode reinstall --network ic
 ```
-
-Reinstall wipes state: republish content afterwards (the realms CI publish
-pipeline does this from git).
 
 ## Test drive
 

@@ -1,4 +1,4 @@
-// File Registry — drop-in replacement for the Python file_registry canister.
+// File Registry — a Rust port of the Python file_registry canister.
 // All registry methods take/return JSON-encoded text, matching the original
 // contract. HTTP serving uses the certified asset canister types so GETs are
 // certified query responses.

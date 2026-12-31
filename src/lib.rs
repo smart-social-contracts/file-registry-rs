@@ -1,8 +1,8 @@
-//! File Registry canister — Rust drop-in replacement for the Python
+//! File Registry canister — a Rust port of the Python
 //! `file_registry` (realms/src/file_registry/main.py), built on top of the
 //! `ic-certified-assets` state machine.
 //!
-//! - Same Candid interface and JSON contracts as the Python canister.
+//! - Candid interface and JSON contracts of the Python canister when ported.
 //! - File bytes live in the certified asset store, so HTTP GETs are served
 //!   as certified *query* responses (free-tier reads, no update-call burn).
 //! - Wrapper-owned index: namespaces, per-file metadata, publisher ACL,
