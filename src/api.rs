@@ -140,10 +140,8 @@ fn codex_manifest_gate(
 
 pub fn may_send_updates(reg: &Registry, ctx: &CallerCtx) -> bool {
     let signed_in = ctx.caller != candid::Principal::anonymous().to_text();
-    signed_in
-        && (ctx.is_controller
-            || !reg.closed_namespaces
-            || reg.acl.values().flatten().any(|p| p == &ctx.caller))
+    let publishes = || reg.acl.values().flatten().any(|p| p == &ctx.caller);
+    ctx.is_controller || signed_in && (!reg.closed_namespaces || publishes())
 }
 
 // ---------------------------------------------------------------------------
