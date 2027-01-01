@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 /// Callers that request less are unaffected.
 pub const MAX_CHUNK_READ_BYTES: u64 = 1024 * 1024;
 
+const ANONYMOUS_PRINCIPAL: &str = "2vxsx-fae";
+const RESERVED_NAMESPACES: [&str; 5] = ["api", "assistant", "codex", "ext", "index.html"];
+
 pub struct CallerCtx {
     pub caller: String,
     pub is_controller: bool,
@@ -65,17 +68,19 @@ fn require_controller(ctx: &CallerCtx) -> Option<String> {
     None
 }
 
-/// Controller or namespace publisher. On an open registry (the default) the
-/// first caller to an ACL-less namespace is auto-granted, as in the Python
-/// registry; on a closed one nobody is.
+/// Controller or namespace publisher. On an open registry a signed-in caller is
+/// auto-granted a namespace that is still free; on a closed one (the default)
+/// nobody is.
 fn require_publisher(reg: &mut Registry, ctx: &CallerCtx, namespace: &str) -> Option<String> {
     if ctx.is_controller {
         return None;
     }
-    if reg
-        .acl
-        .get(namespace)
-        .is_some_and(|l| l.iter().any(|p| p == &ctx.caller))
+    let signed_in = ctx.caller != ANONYMOUS_PRINCIPAL;
+    if signed_in
+        && reg
+            .acl
+            .get(namespace)
+            .is_some_and(|l| l.iter().any(|p| p == &ctx.caller))
     {
         return None;
     }
@@ -85,14 +90,47 @@ fn require_publisher(reg: &mut Registry, ctx: &CallerCtx, namespace: &str) -> Op
              (only a controller grants publishers on this registry)"
         )));
     }
-    let ns_acl = reg.acl.entry(namespace.to_string()).or_default();
-    if ns_acl.is_empty() {
-        ns_acl.push(ctx.caller.clone());
+    let mut held = reg.namespaces.keys().chain(reg.acl.keys());
+    if signed_in && !held.any(|h| is_inside(namespace, h) || is_inside(h, namespace)) {
+        reg.acl
+            .insert(namespace.to_string(), vec![ctx.caller.clone()]);
         return None;
     }
     Some(err(format!(
         "Unauthorized: not a publisher for namespace '{namespace}'"
     )))
+}
+
+fn is_inside(name: &str, namespace: &str) -> bool {
+    name.strip_prefix(namespace)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Why no file may be written or deleted at `namespace`/`path`, or None.
+fn target_error(reg: &Registry, namespace: &str, path: &str) -> Option<String> {
+    let place = format!("{namespace}/{path}");
+    if place
+        .split('/')
+        .any(|part| matches!(part, "" | "." | ".." | "<*>"))
+        || place.contains(char::is_control)
+    {
+        return Some(err(format!(
+            "'{place}' has an empty, '.', '..' or '<*>' part or a control character"
+        )));
+    }
+    if namespace.starts_with('_')
+        || namespace.starts_with("api/")
+        || RESERVED_NAMESPACES.contains(&namespace)
+    {
+        return Some(err(format!(
+            "namespace '{namespace}' is a name the registry keeps for itself"
+        )));
+    }
+    let known = reg.namespaces.contains_key(namespace);
+    let other = reg.namespaces.keys().find(|other| {
+        *other != namespace && (is_inside(&place, other) || !known && is_inside(other, namespace))
+    })?;
+    Some(err(format!("'{place}' overlaps namespace '{other}'")))
 }
 
 fn require_codex_curator(reg: &Registry, ctx: &CallerCtx) -> Option<String> {
@@ -740,7 +778,9 @@ pub fn u_store_file(
         .map(|s| s.to_string())
         .unwrap_or_else(|| guess_content_type(&path));
 
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if let Some(e) =
+        target_error(reg, &namespace, &path).or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
     let content = match base64::engine::general_purpose::STANDARD.decode(content_b64) {
@@ -790,7 +830,9 @@ pub fn u_delete_file(
         Ok(v) => v.trim_start_matches('/').to_string(),
         Err(e) => return err(e),
     };
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if let Some(e) =
+        target_error(reg, &namespace, &path).or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
     let existed = reg
@@ -850,12 +892,15 @@ pub fn u_publish_namespace(
         Ok(v) => v.to_string(),
         Err(e) => return err(e),
     };
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if !reg.namespaces.contains_key(&namespace) {
+        return err(format!("Namespace '{namespace}' not found"));
+    }
+    if let Some(e) = target_error(reg, &namespace, "manifest.json")
+        .or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
-    let Some(info) = reg.namespaces.get_mut(&namespace) else {
-        return err(format!("Namespace '{namespace}' not found"));
-    };
+    let info = reg.namespaces.get_mut(&namespace).unwrap();
     info.published = true;
     info.published_at = Some(ctx.now);
     refresh_indexes(reg, store, Some(&namespace));
@@ -917,6 +962,9 @@ pub fn u_grant_publish(reg: &mut Registry, ctx: &CallerCtx, args: &str) -> Strin
         Ok(v) => v.to_string(),
         Err(e) => return err(e),
     };
+    if principal == ANONYMOUS_PRINCIPAL {
+        return err("the anonymous principal cannot be a publisher");
+    }
     let ns_acl = reg.acl.entry(namespace.clone()).or_default();
     if !ns_acl.contains(&principal) {
         ns_acl.push(principal.clone());
@@ -924,9 +972,9 @@ pub fn u_grant_publish(reg: &mut Registry, ctx: &CallerCtx, args: &str) -> Strin
     json!({"ok": true, "namespace": namespace, "principal": principal}).to_string()
 }
 
-/// Controller only: `{"open": false}` stops auto-granting ACL-less namespaces,
-/// so only principals a controller granted can write; `{"open": true}`
-/// restores the default.
+/// Controller only: `{"open": true}` auto-grants a free namespace to the first
+/// signed-in caller that writes to it; `{"open": false}` (the default) lets
+/// only principals a controller granted write.
 pub fn u_set_namespace_policy(reg: &mut Registry, ctx: &CallerCtx, args: &str) -> String {
     if let Some(e) = require_controller(ctx) {
         return e;
@@ -998,7 +1046,9 @@ pub fn u_store_file_chunk(reg: &mut Registry, ctx: &CallerCtx, args: &str) -> St
         .map(|s| s.to_string())
         .unwrap_or_else(|| guess_content_type(&path));
 
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if let Some(e) =
+        target_error(reg, &namespace, &path).or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
     let data = match base64::engine::general_purpose::STANDARD.decode(data_b64) {
@@ -1116,7 +1166,9 @@ pub fn u_finalize_chunked_file(
         Ok(v) => v.trim_start_matches('/').to_string(),
         Err(e) => return err(e),
     };
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if let Some(e) =
+        target_error(reg, &namespace, &path).or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
     match finalize_impl(reg, store, ctx, &namespace, &path, "") {
@@ -1155,7 +1207,9 @@ pub fn u_finalize_chunked_file_step(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if let Some(e) = require_publisher(reg, ctx, &namespace) {
+    if let Some(e) =
+        target_error(reg, &namespace, &path).or_else(|| require_publisher(reg, ctx, &namespace))
+    {
         return e;
     }
     // `batch_size` is accepted but ignored: assembly is cheap in Rust, so
@@ -1214,6 +1268,13 @@ pub fn u_admin_restore_files(
         .cloned()
         .unwrap_or_default();
 
+    let paths = files.iter().filter_map(|f| f["path"].as_str());
+    if let Some(e) = paths
+        .chain(["manifest.json"])
+        .find_map(|path| target_error(reg, &namespace, path.trim_start_matches('/')))
+    {
+        return e;
+    }
     reg.ensure_namespace(&namespace, &ctx.caller, ctx.now);
 
     let mut restored = 0usize;

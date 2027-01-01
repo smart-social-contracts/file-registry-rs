@@ -2,9 +2,8 @@
 //! chunked uploads. This is the wrapper-owned state layered on top of the
 //! certified asset store (which owns the actual bytes).
 //!
-//! JSON shapes and semantics are a 1:1 port of the Python `file_registry`
-//! canister (realms/src/file_registry/main.py) so existing clients work
-//! unchanged.
+//! JSON shapes are those of the Python `file_registry` canister
+//! (realms/src/file_registry/main.py) when it was ported.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -75,7 +74,7 @@ pub struct PendingUpload {
     pub chunks: BTreeMap<u32, serde_bytes::ByteBuf>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 pub struct Registry {
     pub namespaces: BTreeMap<String, NamespaceInfo>,
     /// namespace -> path -> metadata
@@ -86,10 +85,22 @@ pub struct Registry {
     pub pending: BTreeMap<String, PendingUpload>,
     /// When set, a namespace with no publishers is closed to non-controllers:
     /// nobody is auto-granted, so only principals a controller granted can
-    /// write. Off by default (the Python registry's behaviour); absent from
-    /// state written before it existed, which reads as off.
+    /// write. On in a new registry; absent from state written before it
+    /// existed, which reads as off, so an upgrade keeps an open registry open.
     #[serde(default)]
     pub closed_namespaces: bool,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            namespaces: BTreeMap::new(),
+            files: BTreeMap::new(),
+            acl: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            closed_namespaces: true,
+        }
+    }
 }
 
 pub fn pending_key(namespace: &str, path: &str) -> String {
