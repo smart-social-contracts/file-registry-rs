@@ -138,6 +138,14 @@ fn codex_manifest_gate(
     None
 }
 
+pub fn may_send_updates(reg: &Registry, ctx: &CallerCtx) -> bool {
+    let signed_in = ctx.caller != candid::Principal::anonymous().to_text();
+    signed_in
+        && (ctx.is_controller
+            || !reg.closed_namespaces
+            || reg.acl.values().flatten().any(|p| p == &ctx.caller))
+}
+
 // ---------------------------------------------------------------------------
 // Listings (shared between the Candid queries and the HTTP index assets)
 // ---------------------------------------------------------------------------

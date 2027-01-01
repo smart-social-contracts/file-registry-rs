@@ -68,6 +68,9 @@ deviations:
   callers requesting less are unaffected.
 - `http_request_update` is dropped: HTTP is served as certified queries, so
   no upgrade-to-update path exists anymore.
+- An update whose caller is not signed in, or may not write anywhere, is
+  refused before it is accepted and without a JSON reply. So is such a caller's
+  read sent as an update: send reads as queries, which stay open to everyone.
 
 ## Who may write
 
