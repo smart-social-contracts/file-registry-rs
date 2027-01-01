@@ -827,6 +827,37 @@ fn update_namespace_description() {
 }
 
 #[test]
+fn updates_are_accepted_from_those_who_may_write_somewhere() {
+    let mut reg = Registry::default();
+    for (namespace, principal) in [
+        ("wasm", "alice"),
+        ("_codex_curators", "carol"),
+        ("ext/a", "dave"),
+        ("ext/a", "2vxsx-fae"),
+    ] {
+        let grant = json!({"namespace": namespace, "principal": principal}).to_string();
+        u_grant_publish(&mut reg, &controller(), &grant);
+    }
+    let revoke = json!({"namespace": "ext/a", "principal": "dave"}).to_string();
+    u_revoke_publish(&mut reg, &controller(), &revoke);
+
+    for (closed, name, accepted) in [
+        (true, "alice", true),
+        (true, "carol", true),
+        (true, "dave", false),
+        (true, "bob", false),
+        (true, "2vxsx-fae", false),
+        (false, "alice", true),
+        (false, "bob", true),
+        (false, "2vxsx-fae", false),
+    ] {
+        reg.closed_namespaces = closed;
+        assert_eq!(may_send_updates(&reg, &user(name)), accepted, "{name}");
+        assert!(may_send_updates(&reg, &controller()));
+    }
+}
+
+#[test]
 fn closed_registry_only_lets_granted_publishers_write() {
     let mut reg = Registry::default();
     let mut store = MemStore::default();

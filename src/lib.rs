@@ -15,7 +15,7 @@ pub mod store;
 pub use registry::Registry;
 
 use api::CallerCtx;
-use ic_cdk::{init, post_upgrade, pre_upgrade, query, update};
+use ic_cdk::{init, inspect_message, post_upgrade, pre_upgrade, query, update};
 use ic_certified_assets::asset_certification::types::http::{
     HttpRequest, HttpResponse, StreamingCallbackHttpResponse, StreamingCallbackToken,
 };
@@ -184,6 +184,13 @@ fn get_frontend_files_icc(item_id: String, version: String) -> String {
 // ---------------------------------------------------------------------------
 // Updates
 // ---------------------------------------------------------------------------
+
+#[inspect_message]
+fn inspect_message() {
+    if with_reg(|reg| api::may_send_updates(reg, &ctx())) {
+        ic_cdk::api::accept_message();
+    }
+}
 
 #[update]
 fn store_file(args: String) -> String {
